@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>District Grand Prix | Car District Japan</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+body{background:#050505;color:#f5f5f3;font-family:system-ui,sans-serif;height:100dvh;display:flex;justify-content:center;overflow:hidden;touch-action:none}
+#wrap{position:relative;width:min(100vw,57dvh);height:100%;display:flex;flex-direction:column;justify-content:center}
+canvas{width:100%;aspect-ratio:4/7;display:block}
+button{font:700 16px system-ui,sans-serif;border:1px solid #c6a15b;background:#1b1b1dcc;color:#f5f5f3;border-radius:12px;padding:14px;cursor:pointer;touch-action:none}
+#pad{position:absolute;bottom:calc(8px + env(safe-area-inset-bottom));left:8px;right:8px;display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:8px}
+#pad button{height:64px}
+#top{position:absolute;top:calc(56px + env(safe-area-inset-top));right:8px;display:flex;gap:6px}
+#top button{padding:6px 10px;font-size:13px}
+#menu{position:absolute;inset:0;background:#050505ee;display:flex;flex-direction:column;justify-content:center;gap:12px;padding:28px;text-align:center}
+#menu h1{color:#c6a15b;font:700 36px Georgia,serif}
+#menu a{color:#a9a9ad}
+button:disabled{opacity:.4}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c" width="400" height="700"></canvas>
+  <div id="top"><button id="pause">Pause</button><button id="mute">Sound on</button></div>
+  <div id="pad"><button data-k="left" aria-label="Steer left">◀</button><button data-k="brake">Brake</button><button data-k="nitro">Nitro</button><button data-k="right" aria-label="Steer right">▶</button></div>
+  <div id="menu"></div>
+</div>
+<script>
+const $ = id => document.getElementById(id), c = $("c").getContext("2d");
+const W = 400, H = 700, HZ = 250, MAX = 70;
+const TRACKS = [
+  { name:"Tokyo Night", len:3000, sky:["#05051a","#3a1d5c"], ground:["#111522","#161b2b"], pace:.70 },
+  { name:"Coast Sunset", len:3600, sky:["#40204f","#ff9a56"], ground:["#8a6a3d","#967544"], pace:.76 },
+  { name:"Snow Mountain", len:4200, sky:["#6d8fb3","#dbe9f4"], ground:["#e8eef3","#d8e1e9"], pace:.82 }
+];
+const COLORS = ["#d7263d","#1b998b","#2e86ff","#f4d35e","#9b5de5","#ff7f11","#eeeeee"];
+const keys = {};
+let state = "menu", lvl = 0, g, muted = false, audio, osc, gain, last = 0;
+
+function load(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }
+function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+
+function sound() {
+  if (audio) { audio.resume(); return; }
+  const A = window.AudioContext || window.webkitAudioContext;
+  if (!A) return;
+  audio = new A(); osc = audio.createOscillator(); gain = audio.createGain();
+  osc.type = "sawtooth"; gain.gain.value = 0;
+  osc.connect(gain).connect(audio.destination); osc.start();
+}
+
+function menu(title, text, buttons) {
+  const m = $("menu");
+  m.innerHTML = `<h1>${title}</h1><p>${text}</p>`;
+  buttons.forEach(([label, fn, off]) => {
+    const b = document.createElement("button");
+    b.textContent = label; b.disabled = !!off; b.onclick = fn; m.appendChild(b);
+  });
+  m.insertAdjacentHTML("beforeend", '<a href="https://arafatmotiwala29-commits.github.io/car-district-japan-LLC/">Back to Car District Japan</a>');
+  m.hidden = false; $("pad").hidden = $("top").hidden = true;
+}
+
+function home() {
+  state = "menu";
+  const open = load("cdj_open", 0), best = load("cdj_best", {});
+  menu("District Grand Prix", "Finish in the top 3 to unlock the next track. Collect gold orbs for nitro. Keys: arrows to steer and brake, space for nitro.",
+    TRACKS.map((t, i) => [`${t.name}${best[i] ? "  |  best " + best[i].toFixed(1) + "s" : ""}${i > open ? "  (locked)" : ""}`, () => start(i), i > open]));
+}
+
+function play() { state = "race"; $("menu").hidden = true; $("pad").hidden = $("top").hidden = false; }
+
+function start(i) {
+  sound(); lvl = i;
+  const t = TRACKS[i];
+  g = { d:0, v:0, x:0, nitro:50, time:0, count:3, hit:0, pos:8,
+    rivals: COLORS.map((color, n) => ({ z: 18 + n * 20, x: [-.6, 0, .6][n % 3], v: MAX * (t.pace + n * .022), color, phase: n })),
+    orbs: Array.from({ length: Math.floor(t.len / 220) }, (_, n) => ({ z: 150 + n * 220, x: [-.6, .6, 0][(n + i) % 3] })) };
+  play();
+}
+
+function pause() {
+  if (state !== "race") return;
+  state = "pause"; for (const k in keys) keys[k] = false;
+  if (gain) gain.gain.value = 0;
+  menu("Paused", TRACKS[lvl].name, [["Resume", () => { sound(); play(); }], ["Restart", () => start(lvl)], ["Tracks", home]]);
+}
+
+function finish() {
+  state = "done"; if (gain) gain.gain.value = 0;
+  const best = load("cdj_best", {}), record = !best[lvl] || g.time < best[lvl];
+  if (record) { best[lvl] = g.time; save("cdj_best", best); }
+  const won = g.pos <= 3;
+  if (won) save("cdj_open", Math.max(load("cdj_open", 0), Math.min(lvl + 1, 2)));
+  const next = won && lvl < 2 ? [["Next track", () => start(lvl + 1)]] : [];
+  menu(g.pos === 1 ? "You win!" : "Finished P" + g.pos, `Time ${g.time.toFixed(1)}s${record ? ". New best!" : ""}`,
+    [...next, ["Race again", () => start(lvl)], ["Tracks", home]]);
+}
+
+const curveAt = d => Math.sin(d / 230) * Math.sin(d / 97 + lvl) * (1.3 + lvl * .3);
+
+function update(dt) {
+  if (g.count > 0) { g.count -= dt; return; }
+  const boost = keys.nitro && g.nitro > 0;
+  let top = boost ? MAX * 1.35 : MAX;
+  if (Math.abs(g.x) > 1) top = 28;
+  if (keys.brake) g.v = Math.max(15, g.v - 60 * dt);
+  else if (g.v < top) g.v = Math.min(top, g.v + (boost ? 45 : 24) * dt);
+  else g.v = Math.max(top, g.v - 40 * dt);
+  if (boost) g.nitro = Math.max(0, g.nitro - 28 * dt);
+  g.x += ((keys.right ? 1 : 0) - (keys.left ? 1 : 0)) * 1.9 * dt - curveAt(g.d) * (g.v / MAX) * .65 * dt;
+  g.x = Math.max(-1.5, Math.min(1.5, g.x));
+  g.d += g.v * dt; g.time += dt; g.hit = Math.max(0, g.hit - dt);
+  for (const r of g.rivals) {
+    r.z += r.v * Math.min(1, g.time / 3) * dt;
+    r.x += Math.sin(g.time * .7 + r.phase) * .12 * dt;
+    r.x = Math.max(-.75, Math.min(.75, r.x));
+    const gap = r.z - g.d;
+    if (gap > 0 && gap < 5 && Math.abs(r.x - g.x) < .34 && !g.hit) {
+      g.v *= .45; g.hit = 1.2; g.x += g.x < r.x ? -.2 : .2;
+      if (navigator.vibrate) navigator.vibrate(120);
+    }
+  }
+  g.orbs = g.orbs.filter(o => {
+    const got = Math.abs(o.z - g.d - 2) < 3 && Math.abs(o.x - g.x) < .3;
+    if (got) g.nitro = Math.min(100, g.nitro + 30);
+    return !got && o.z > g.d - 5;
+  });
+  g.pos = 1 + g.rivals.filter(r => r.z > g.d + 2).length;
+  if (osc && !muted) { osc.frequency.value = 45 + g.v * 1.8; gain.gain.value = .035; }
+  else if (gain) gain.gain.value = 0;
+  if (g.d >= TRACKS[lvl].len) finish();
+}
+
+function box(x, y, w, h, color) { c.fillStyle = color; c.fillRect(x, y, w, h); }
+
+function car(x, y, w, color, brake) {
+  const h = w * .6;
+  box(x - w * .5, y - h * .35, w * .18, h * .4, "#000");
+  box(x + w * .32, y - h * .35, w * .18, h * .4, "#000");
+  box(x - w * .46, y - h * .7, w * .92, h * .52, color);
+  c.fillStyle = color; c.beginPath();
+  c.moveTo(x - w * .34, y - h * .68); c.lineTo(x - w * .22, y - h * 1.1);
+  c.lineTo(x + w * .22, y - h * 1.1); c.lineTo(x + w * .34, y - h * .68); c.fill();
+  box(x - w * .22, y - h * 1.02, w * .44, h * .27, "#101820");
+  box(x - w * .42, y - h * .56, w * .2, h * .12, brake ? "#ff2a2a" : "#8b1010");
+  box(x + w * .22, y - h * .56, w * .2, h * .12, brake ? "#ff2a2a" : "#8b1010");
+}
+
+const roadX = p => W / 2 + curveAt(g.d) * (1 - p) * (1 - p) * 220 - g.x * 190 * p;
+
+function draw() {
+  const t = TRACKS[lvl], sky = c.createLinearGradient(0, 0, 0, HZ);
+  sky.addColorStop(0, t.sky[0]); sky.addColorStop(1, t.sky[1]);
+  c.save();
+  if (g.hit > .8) c.translate(Math.random() * 10 - 5, 0);
+  box(0, 0, W, HZ, sky);
+  c.fillStyle = lvl === 2 ? "#7d8fa6" : "#16101f";
+  for (let i = -1; i < 12; i++) {
+    const x = i * 45 - curveAt(g.d) * 20, h = 25 + (i * i * 37) % 60;
+    if (lvl === 2) { c.beginPath(); c.moveTo(x - 40, HZ); c.lineTo(x + 20, HZ - h - 30); c.lineTo(x + 80, HZ); c.fill(); }
+    else box(x, HZ - h, 30, h, c.fillStyle);
+  }
+  for (let y = HZ; y < H; y += 3) {
+    const p = (y - HZ + 3) / (H - HZ), s = Math.floor((8 / p + g.d) / 5) % 2, x = roadX(p), w = 190 * p;
+    box(-10, y, W + 20, 3, t.ground[s]);
+    box(x - w * 1.12, y, w * 2.24, 3, s ? "#c6a15b" : "#eee");
+    box(x - w, y, w * 2, 3, s ? "#333338" : "#38383e");
+    if (s) for (const l of [-.33, .33]) box(x + l * w - 3 * p, y, 6 * p, 3, "#ddd");
+  }
+  const things = [...g.rivals.map(r => ({ ...r, car: true })), ...g.orbs, { z: t.len, finish: true }]
+    .map(o => ({ ...o, r: o.z - g.d })).filter(o => o.r > -1 && o.r < 250).sort((a, b) => b.r - a.r);
+  for (const o of things) {
+    const p = 8 / (o.r + 8), y = HZ + p * (H - HZ), x = roadX(p) + (o.x || 0) * 190 * p;
+    if (o.finish) for (let i = 0; i < 16; i++) box(roadX(p) - 190 * p + i * 23.75 * p, y - 14 * p, 23.75 * p, 14 * p, i % 2 ? "#000" : "#fff");
+    else if (o.car) car(x, y, 90 * p, o.color);
+    else { c.fillStyle = "#ffd24a"; c.beginPath(); c.arc(x, y - 22 * p, 16 * p, 0, 7); c.fill(); }
+  }
+  const py = HZ + .8 * (H - HZ);
+  if (keys.nitro && g.nitro > 0 && g.count <= 0) { box(W / 2 - 24, py - 8, 10, 22, "#4cc9ff"); box(W / 2 + 14, py - 8, 10, 22, "#4cc9ff"); }
+  if (!g.hit || Math.floor(g.hit * 10) % 2) car(W / 2, py, 76, "#c6a15b", keys.brake);
+  c.restore();
+  box(0, 0, W, 50, "#000a");
+  c.fillStyle = "#fff"; c.font = "bold 18px system-ui"; c.textAlign = "left";
+  c.fillText(`P${g.pos}/8`, 12, 31);
+  c.fillText(`${Math.round(g.v * 3.6)} km/h`, 90, 31);
+  c.fillText(`${g.time.toFixed(1)}s`, 210, 31);
+  box(290, 19, 98, 12, "#444"); box(290, 19, g.nitro * .98, 12, "#4cc9ff");
+  box(0, 50, W * Math.min(1, g.d / t.len), 4, "#c6a15b");
+  if (g.count > 0) { c.font = "bold 90px Georgia"; c.textAlign = "center"; c.fillText(Math.ceil(g.count), W / 2, 200); }
+}
+
+function loop(now) {
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  if (state === "race") update(dt);
+  if (g && state !== "menu") draw();
+  requestAnimationFrame(loop);
+}
+
+document.querySelectorAll("#pad button").forEach(b => {
+  const set = v => e => { e.preventDefault(); keys[b.dataset.k] = v; };
+  b.addEventListener("pointerdown", set(true));
+  for (const ev of ["pointerup", "pointercancel", "pointerleave"]) b.addEventListener(ev, set(false));
+});
+const MAP = { ArrowLeft:"left", ArrowRight:"right", ArrowDown:"brake", " ":"nitro" };
+addEventListener("keydown", e => { if (e.key === "Escape") pause(); else if (MAP[e.key]) { e.preventDefault(); keys[MAP[e.key]] = true; } });
+addEventListener("keyup", e => { if (MAP[e.key]) keys[MAP[e.key]] = false; });
+document.addEventListener("contextmenu", e => e.preventDefault());
+document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); });
+$("pause").onclick = pause;
+$("mute").onclick = () => { muted = !muted; $("mute").textContent = muted ? "Sound off" : "Sound on"; };
+home();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
